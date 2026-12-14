@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>麻雀 席決め・スコア管理</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="麻雀席決め"><meta name="theme-color" content="#1e326e">
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 -apple-system,"Hiragino Sans","Meiryo UI",sans-serif;background:#f3f4f7;color:#222;color-scheme:light;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#app{max-width:900px;margin:0 auto;padding:8px}
+header{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}header b{font-size:17px}header small{color:#666}
+button{font:inherit;padding:8px 12px;border:1px solid #1e326e;background:#1e326e;color:#fff;border-radius:8px}button.o{background:#fff;color:#1e326e}button:disabled{opacity:.4}
+input[type=text],input[type=number],input[type=date],textarea,select{font:inherit;padding:7px;border:1px solid #aaa;border-radius:6px;width:100%;background:#fff}
+.bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}.bar select{width:auto}
+.tabs{display:flex;gap:4px;margin:8px 0}.tabs button{flex:1;padding:8px 2px;background:#fff;color:#1e326e;font-size:14px}.tabs button.on{background:#1e326e;color:#fff}
+.card{background:#fff;border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #eee}
+label{display:block;margin:6px 0}fieldset{border:1px solid #bbb;border-radius:8px;margin:8px 0;background:#fff}
+.tb{display:grid;grid-template-columns:1fr 112px 1fr;grid-template-areas:". s2 .""s3 f s1"". s0 i";gap:4px;max-width:430px;margin:10px auto;padding:6px;background:#fff;border:1px solid #ccc;border-radius:8px}
+.s0{grid-area:s0}.s1{grid-area:s1}.s2{grid-area:s2}.s3{grid-area:s3}.i{grid-area:i;text-align:right;font-size:13px;align-self:start}
+.f{grid-area:f;position:relative;height:112px;background:#1c6e46;color:#fff;font-weight:bold;font-size:12px;display:flex;align-items:center;justify-content:center}
+.f img{position:absolute;width:28px}.w0{bottom:3px;left:42px}.w1{right:3px;top:38px}.w2{top:3px;left:42px}.w3{left:3px;top:38px}
+.seat{border:1px solid #999;border-radius:6px;overflow:hidden;background:#fff;align-self:start}
+.nm{background:#1e326e;color:#fff;font-weight:bold;text-align:center;padding:5px 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.seat input[type=number]{border-radius:0;border-width:0 0 1px;text-align:right;font-size:16px}.seat label{margin:2px 4px;font-size:13px}.res{text-align:right;padding:0 6px 4px;font-weight:bold;min-height:20px}
+.p{color:#4169e1}.n{color:#b22222}.ok{color:#2e8b57}.g{color:#888}
+.w{overflow:auto;background:#fff;border:1px solid #ccc;border-radius:8px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:5px 8px;white-space:nowrap;text-align:center}
+td:first-child,th:first-child{position:sticky;left:0;background:#f7f7fa;font-weight:bold}tr.t td{background:#fff8dc;font-weight:bold}
+</style></head><body><div id="app"></div>
+<script src="xlsx.full.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),app=$('#app'),SN='東南西北';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const sg=v=>v==null?'':`<span class="${v>0?'p':v<0?'n':''}">${v>0?'+':''}${v}</span>`;
+const shuf=a=>{for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+let DB={};try{DB=JSON.parse(localStorage.mj||'{}')}catch(e){}
+let DEF=null;try{DEF=JSON.parse(localStorage.mjdef||'null')}catch(e){}
+DEF=DEF||{m3:{start:35000,base:40000,uma:1,u:[10,0,-10,0],yk:0,ykp:5,tobi:1,tp:10},m4:{start:25000,base:30000,uma:1,u:[20,10,-10,-20],yk:0,ykp:5,tobi:1,tp:10},pool:1};
+const save=()=>{try{localStorage.mj=JSON.stringify(DB)}catch(e){alert('保存に失敗しました（端末の容量を確認してください）')}};
+let T=null,rd=0,tab='tbl',scr='home';
+const maxR=t=>t.games.reduce((a,g)=>Math.max(a,g.rd),0),cfg=()=>T.settings['m'+T.mode];
+const complete=()=>{const r=maxR(T);return !r||T.games.filter(g=>g.rd==r).every(g=>g.sc!=null)};
+
+function calc(raw,yk,m,pool){const n=raw.length,o=[...raw.keys()].sort((a,b)=>raw[b]-raw[a]||a-b),pos=[],s=Array(n).fill(0);let sum=0;
+ o.forEach((i,r)=>pos[i]=r+1);
+ for(let r=1;r<n;r++){const i=o[r],d=(raw[i]-m.base)/1000;s[i]=d>=0?Math.ceil(d):Math.trunc(d);sum+=s[i]}
+ s[o[0]]=-sum;if(m.uma)o.forEach((i,r)=>s[i]+=m.u[r]);
+ let pen=0;for(let i=0;i<n;i++){if(m.yk&&yk[i]){s[i]-=m.ykp;pen+=m.ykp}if(m.tobi&&raw[i]<0){s[i]-=m.tp;pen+=m.tp}}
+ if(pool)s[o[0]]+=pen;return{s:s.map(v=>v+0),pos}}
+function recalc(r){for(let b=0;b<T.tables;b++){const gs=T.games.filter(g=>g.rd==r&&g.tb==b).sort((a,c)=>a.st-c.st);if(!gs.length||gs.some(g=>g.raw==null))continue;
+ const x=calc(gs.map(g=>g.raw),gs.map(g=>g.yk),cfg(),T.settings.pool);gs.forEach((g,i)=>{g.pos=x.pos[i];g.sc=x.s[i]})}}
+const meet=t=>{const n=t.players.length,m=Array.from({length:n},()=>Array(n).fill(0)),g={};
+ t.games.forEach(x=>(g[x.rd+'_'+x.tb]??=[]).push(x.p));Object.values(g).forEach(a=>a.forEach(i=>a.forEach(j=>i!=j&&m[i][j]++)));return m};
+function seat(n,tb,k,mt){let best=1e9,bp;const cost=p=>{let c=0;for(let t=0;t<tb;t++)for(let i=0;i<k;i++)for(let j=i+1;j<k;j++){const m=mt[p[t*k+i]][p[t*k+j]]+1;c+=m*m}return c};
+ for(let r=0;r<40;r++){const p=shuf([...Array(n).keys()]);let c=cost(p);
+  for(let it=0;it<5000;it++){const a=Math.random()*n|0,b=Math.random()*n|0;if((a/k|0)==(b/k|0))continue;[p[a],p[b]]=[p[b],p[a]];const nc=cost(p);if(nc<=c)c=nc;else[p[a],p[b]]=[p[b],p[a]]}
+  if(c<best){best=c;bp=p.slice()}}
+ return Array.from({length:tb},(_,t)=>shuf(bp.slice(t*k,t*k+k)))}
+function totals(t){const R=maxR(t),L=t.players.map((nm,p)=>{const per=Array(R).fill(null);t.games.filter(g=>g.p==p&&g.sc!=null).forEach(g=>per[g.rd-1]=g.sc);return{nm,p,per,tot:per.reduce((a,b)=>a+(b||0),0)}});
+ L.forEach(x=>x.rk=1+L.filter(o=>o.tot>x.tot).length);return L.sort((a,b)=>a.rk-b.rk)}
+
+/* ---------- 画面 ---------- */
+function home(){const ids=Object.keys(DB).sort((a,b)=>(DB[b].date+b).localeCompare(DB[a].date+a));
+ return `<header><b>麻雀 席決め・スコア管理</b></header><div class="bar"><button data-a="new">＋ 新規大会</button><button class="o" data-a="defset">設定（初期値）</button><button class="o" data-a="bk">バックアップ書出</button><button class="o" data-a="imp">読込</button></div>
+ <input type="file" id="fi" accept=".json" hidden><div class="card">${ids.length?ids.map(i=>`<div class="row"><div><b>${esc(DB[i].name)}</b><br><small class="g">${DB[i].date}　${DB[i].mode}人麻雀・${DB[i].tables}卓・${DB[i].players.length}人</small></div><div><button data-a="open" data-id="${i}">開く</button> <button class="o" data-a="del" data-id="${i}">削除</button></div></div>`).join(''):'<span class="g">大会がありません。「新規大会」から始めてください。</span>'}</div>
+ <p class="g">データはこの端末のブラウザ内だけに保存されます。機種変更や削除に備えて、ときどき「バックアップ書出」をしてください。</p>`}
+function newF(){const d=new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
+ return `<header><button class="o" data-a="home">←</button><b>新規大会</b></header><div class="card"><label>大会名<input type="text" id="nn"></label><label>日付<input type="date" id="nd" value="${d}"></label>
+ <label>種類　<input type="radio" name="md" value="4" checked> 4人麻雀　<input type="radio" name="md" value="3"> 3人麻雀</label><label>麻雀卓の数<input type="number" id="nt" value="2" min="1" max="50"></label>
+ <label>参加者（1行に1人）<textarea id="np" rows="9"></textarea></label><div id="cnt"></div><button data-a="create">作成</button></div>`}
+const num=(m,f,l,v)=>`<label>${l}<input type="number" data-s="${m}.${f}" value="${v}"></label>`,chk=(m,f,l,v)=>`<label><input type="checkbox" data-s="${m}.${f}" ${v?'checked':''}> ${l}</label>`;
+function setF(){const o=T?T.settings:DEF;return `<header><button class="o" data-a="${T?'back':'home'}">←</button><b>設定${T?'':'（新規大会の初期値）'}</b></header>`+
+ ['m4','m3'].map(m=>{const k=m=='m4'?4:3,x=o[m];return `<fieldset><legend>${k}人麻雀</legend>${num(m,'start','持ち点',x.start)}${num(m,'base','基準点（返し点）',x.base)}${chk(m,'uma','ウマを採用',x.uma)}${[...Array(k).keys()].map(i=>num(m,'u'+i,`ウマ ${i+1}位`,x.u[i])).join('')}${chk(m,'yk','焼鳥を採用',x.yk)}${num(m,'ykp','焼鳥ペナルティ',x.ykp)}${chk(m,'tobi','トビを採用（素点がマイナス）',x.tobi)}${num(m,'tp','トビペナルティ',x.tp)}</fieldset>`}).join('')+
+ `<div class="card">${chk('g','pool','焼鳥・トビの罰点を1位に加算（ゼロサム）',o.pool)}</div><button data-a="setsave">保存</button>`}
+function card(b){const gs=T.games.filter(g=>g.rd==rd&&g.tb==b).sort((x,y)=>x.st-y.st),m=cfg();
+ return `<div class="tb">${gs.map(g=>{const nm=T.players[g.p];return `<div class="seat s${SN.length&&['s0','s1','s2','s3'][g.st].slice(1)}"><div class="nm" style="font-size:${nm.length<=5?15:nm.length<=7?12:10}px">${esc(nm)}</div>
+ <input type="number" class="raw" placeholder="素点" data-k="${b}-${g.st}" value="${g.raw??''}">${m.yk?`<label><input type="checkbox" class="yk" data-k="${b}-${g.st}" ${g.yk?'checked':''}> 焼鳥</label>`:''}
+ <div class="res" id="r-${b}-${g.st}">${g.sc==null?'':g.pos+'位 '+sg(g.sc)}</div></div>`}).join('')}
+ <div class="f">第${b+1}卓${gs.map(g=>`<img class="w${g.st}" src="wind${g.st}.png" alt="${SN[g.st]}">`).join('')}</div><div class="i" id="sm-${b}"></div></div>`}
+function upd(b){const gs=T.games.filter(g=>g.rd==rd&&g.tb==b),ex=cfg().start*gs.length,t=gs.reduce((a,g)=>a+(g.raw||0),0),d=t-ex,f=gs.every(g=>g.raw!=null),el=$('#sm-'+b);
+ if(el)el.innerHTML=`素点合計 <b>${t.toLocaleString()}</b><br>`+(f?`<b class="${d?'n':'ok'}">検算 差 ${d>0?'+':''}${d}（${d?'NG':'OK'}）</b>`:'<span class="g">検算 入力中…</span>')+`<br><small class="g">持ち点×人数 ${ex.toLocaleString()}</small>`}
+function tview(){const R=maxR(T),TB=[['tbl','卓表示'],['tot','集計'],['rk','着順集計'],['mt','同卓回数']];
+ let h=`<header><button class="o" data-a="home">←</button><b>${esc(T.name)}</b><small>${T.date}　${T.mode}人麻雀・${T.tables}卓・${T.players.length}人</small></header>
+ <div class="bar">${R?`<select id="rs">${[...Array(R).keys()].map(i=>`<option ${i+1==rd?'selected':''}>${i+1}</option>`).join('')}</select>`:''}${R?'<button data-a="sv">スコア計算・保存</button>':''}<button id="nx" data-a="nx" ${complete()?'':'disabled'}>${R?`次の席決め（第${R+1}ラウンド）`:'席決め実行（第1ラウンド）'}</button></div>
+ <div class="tabs">${TB.map(([k,l])=>`<button class="${tab==k?'on':''}" data-a="tab" data-id="${k}">${l}</button>`).join('')}</div>`;
+ if(tab=='tbl')h+=R?[...Array(T.tables).keys()].map(card).join(''):'<div class="card g">「席決め実行」を押すと、卓の図が表示されます。</div>';
+ if(tab=='tot'){const tt=totals(T);h+=`<div class="w"><table><tr><th></th>${tt.map(x=>`<th>${esc(x.nm)}</th>`).join('')}</tr>${[...Array(R).keys()].map(r=>`<tr><td>第${r+1}戦</td>${tt.map(x=>`<td>${sg(x.per[r])}</td>`).join('')}</tr>`).join('')}<tr class="t"><td>合計</td>${tt.map(x=>`<td>${sg(x.tot)}</td>`).join('')}</tr><tr class="t"><td>順位</td>${tt.map(x=>`<td>${x.rk}</td>`).join('')}</tr></table></div>`}
+ if(tab=='rk')h+=`<div class="w"><table><tr><th>参加者</th><th>対局数</th>${[...Array(T.mode).keys()].map(i=>`<th>${i+1}位</th>`).join('')}</tr>${rkRows().map(r=>`<tr><td>${esc(r[0])}</td><td>${r[1]}</td>${r.slice(2).map(c=>`<td>${c.n}回${c.p==null?'':` (${(c.p*100).toFixed(1)}%)`}</td>`).join('')}</tr>`).join('')}</table></div>`;
+ if(tab=='mt'){const m=meet(T);h+=`<div class="w"><table><tr><th></th>${T.players.map(n=>`<th>${esc(n)}</th>`).join('')}</tr>${m.map((r,i)=>`<tr><td>${esc(T.players[i])}</td>${r.map((v,j)=>`<td>${i==j?'-':v}</td>`).join('')}</tr>`).join('')}</table></div>`}
+ return h+`<div class="bar" style="margin-top:14px"><button class="o" data-a="set">設定</button><button class="o" data-a="xl">Excel出力</button></div>`}
+function rkRows(){return T.players.map((nm,p)=>{const g=T.games.filter(x=>x.p==p&&x.pos!=null);return[nm,g.length,...[...Array(T.mode).keys()].map(i=>{const n=g.filter(x=>x.pos==i+1).length;return{n,p:g.length?n/g.length:null}})]})}
+
+/* ---------- 操作 ---------- */
+function render(){app.innerHTML=scr=='home'?home():scr=='new'?newF():scr=='set'?setF():tview();
+ if(scr=='t'&&tab=='tbl')for(let b=0;b<T.tables;b++)upd(b);if(scr=='new')cnt()}
+function cnt(){const k=+document.querySelector('[name=md]:checked').value,n=$('#np').value.split('\n').filter(s=>s.trim()).length,need=$('#nt').value*k;
+ $('#cnt').innerHTML=`<span class="${n==need?'':'n'}">参加者 ${n}人 / 必要人数 ${need}人（${$('#nt').value}卓 × ${k}人）</span>`}
+function create(){const name=$('#nn').value.trim(),k=+document.querySelector('[name=md]:checked').value,tb=+$('#nt').value,pl=$('#np').value.split('\n').map(s=>s.trim()).filter(Boolean);
+ if(!name)return alert('大会名を入力してください。');
+ if(pl.length!=tb*k)return alert(`麻雀卓の数と参加者の数が合いません。\n\n参加者: ${pl.length}人\n必要人数: ${tb*k}人（${tb}卓 × ${k}人）`);
+ if(new Set(pl).size!=pl.length)return alert('同じ名前の参加者がいます。区別できる名前にしてください。');
+ const id=Date.now().toString(36);DB[id]={id,name,date:$('#nd').value,mode:k,tables:tb,players:pl,settings:JSON.parse(JSON.stringify(DEF)),games:[]};save();openT(id)}
+function openT(id){T=DB[id];rd=maxR(T);tab='tbl';scr='t';render()}
+function nextRound(){if(!complete())return alert('現在のラウンドの全員のスコアを入力・保存してください。');const n=T.players.length;
+ if(n!=T.tables*T.mode)return alert('麻雀卓の数と参加者の数が合いません。');
+ const r=maxR(T)+1;seat(n,T.tables,T.mode,meet(T)).forEach((a,b)=>a.forEach((p,i)=>T.games.push({rd:r,tb:b,st:i,p,raw:null,yk:0,pos:null,sc:null})));rd=r;tab='tbl';save();render()}
+function saveScores(){const gs=T.games.filter(g=>g.rd==rd),m=cfg();
+ if(gs.some(g=>g.raw==null))return alert('素点が未入力の欄があります。全員分入力してください。');
+ const bad=[];for(let b=0;b<T.tables;b++)if(gs.filter(g=>g.tb==b).reduce((a,g)=>a+g.raw,0)!=m.start*T.mode)bad.push(b+1);
+ if(bad.length&&!confirm(`${bad.join('・')}卓の素点合計が ${m.start*T.mode} 点になっていません。\nこのまま保存しますか？`))return;
+ recalc(rd);save();render()}
+function setSave(){const o={pool:0};['m4','m3'].forEach(m=>{const k=m=='m4'?4:3,g=(f)=>document.querySelector(`[data-s="${m}.${f}"]`),v=f=>+g(f).value||0;
+ o[m]={start:v('start'),base:v('base'),uma:g('uma').checked?1:0,u:[0,1,2,3].map(i=>g('u'+i)?v('u'+i):0),yk:g('yk').checked?1:0,ykp:v('ykp'),tobi:g('tobi').checked?1:0,tp:v('tp')}});
+ o.pool=document.querySelector('[data-s="g.pool"]').checked?1:0;
+ for(const[m,k]of[['m4',4],['m3',3]])if(o[m].uma&&o[m].u.slice(0,k).reduce((a,b)=>a+b,0)!=0&&!confirm(`${k}人麻雀のウマの合計が0ではありません。このまま保存しますか？`))return;
+ DEF=o;localStorage.mjdef=JSON.stringify(o);
+ if(T){T.settings=JSON.parse(JSON.stringify(o));for(let r=1;r<=maxR(T);r++)recalc(r);save();scr='t'}else scr='home';render()}
+const dl=(name,blob)=>{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5e3)};
+function xl(){const R=maxR(T),tt=totals(T),k=T.mode,wb=XLSX.utils.book_new(),add=(n,a,mg,pc)=>{const ws=XLSX.utils.aoa_to_sheet(a);if(mg)ws['!merges']=mg;
+  (pc||[]).forEach(([r,c])=>{const x=ws[XLSX.utils.encode_cell({r,c})];if(x)x.z='0.0%'});ws['!cols']=a[a.length-1].map(()=>({wch:12}));XLSX.utils.book_append_sheet(wb,ws,n)};
+ const a1=[[T.name],[T.date],[],['',...tt.map(x=>x.nm)]];for(let r=0;r<R;r++)a1.push([`第${r+1}戦`,...tt.map(x=>x.per[r])]);a1.push(['合計',...tt.map(x=>x.tot)],['順位',...tt.map(x=>x.rk)]);add('集計',a1);
+ const h1=['参加者','対局数'],h2=['',''],mg=[{s:{r:3,c:0},e:{r:4,c:0}},{s:{r:3,c:1},e:{r:4,c:1}}],pc=[];
+ for(let p=1;p<=k;p++){h1.push(p+'位','');h2.push('回数','割合');mg.push({s:{r:3,c:2*p},e:{r:3,c:2*p+1}})}
+ const a2=[[T.name],[T.date],[],h1,h2];rkRows().forEach((r,i)=>{a2.push([r[0],r[1],...r.slice(2).flatMap(c=>[c.n,c.p])]);for(let p=1;p<=k;p++)pc.push([5+i,2*p+1])});add('着順集計',a2,mg,pc);
+ add('対局詳細',[['ラウンド','卓','席','参加者','素点','焼鳥','順位','スコア'],...T.games.map(g=>[g.rd,g.tb+1,SN[g.st],T.players[g.p],g.raw,g.yk?'○':'',g.pos,g.sc])]);
+ const mt=meet(T);add('同卓回数',[['',...T.players],...mt.map((r,i)=>[T.players[i],...r.map((v,j)=>i==j?null:v)])]);
+ try{XLSX.writeFile(wb,`${T.name}_${T.date}.xlsx`)}catch(e){alert('Excel出力に失敗しました: '+e.message)}}
+
+app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a,id=b.dataset.id;
+ if(a=='new'){scr='new';render()}else if(a=='home'){T=null;scr='home';render()}else if(a=='back'){scr='t';render()}
+ else if(a=='create')create();else if(a=='open')openT(id);
+ else if(a=='del'){if(confirm(`「${DB[id].name}」を削除します。元に戻せません。よろしいですか？`)){delete DB[id];save();render()}}
+ else if(a=='tab'){tab=id;render()}else if(a=='sv')saveScores();else if(a=='nx')nextRound();
+ else if(a=='set'||a=='defset'){scr='set';render()}else if(a=='setsave')setSave();else if(a=='xl')xl();
+ else if(a=='bk')dl('mahjong_backup.json',new Blob([JSON.stringify(DB)],{type:'application/json'}));
+ else if(a=='imp'){const f=$('#fi');f.onchange=()=>{const r=new FileReader();r.onload=()=>{try{Object.assign(DB,JSON.parse(r.result));save();render()}catch(x){alert('読み込めませんでした。')}};r.readAsText(f.files[0])};f.click()}});
+app.addEventListener('input',e=>{const el=e.target;if(['nn','nd','nt','np'].includes(el.id)||el.name=='md'){if(scr=='new')cnt();return}
+ if(!el.classList.contains('raw'))return;const[b,s]=el.dataset.k.split('-').map(Number),g=T.games.find(x=>x.rd==rd&&x.tb==b&&x.st==s),v=el.value.trim()===''||isNaN(parseInt(el.value))?null:parseInt(el.value);
+ if(g.raw!==v){g.raw=v;g.pos=g.sc=null;$('#r-'+el.dataset.k).textContent='';$('#nx').disabled=true}save();upd(b)});
+app.addEventListener('change',e=>{const el=e.target;if(el.id=='rs'){rd=+el.value;render()}
+ else if(el.classList.contains('yk')){const[b,s]=el.dataset.k.split('-').map(Number),g=T.games.find(x=>x.rd==rd&&x.tb==b&&x.st==s);g.yk=el.checked?1:0;g.pos=g.sc=null;$('#r-'+el.dataset.k).textContent='';$('#nx').disabled=true;save()}
+ else if(el.name=='md')cnt()});
+render();
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist();if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')}catch(e){}
+</script></body></html>
