@@ -1,0 +1,11 @@
+# .NET build output
+windows-app/bin/
+windows-app/obj/
+windows-app/dist/
+.vs/
+*.user
+
+# Tournament data / local settings (never commit)
+*.db
+settings.json
+data/
