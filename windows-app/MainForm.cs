@@ -7,7 +7,7 @@ public class TotalRow
 {
     public string Name;
     public int?[] Per;
-    public int Total, Rank;
+    public int Total, Rank, P;   // P = 参加者番号（グラフの色に使う）
 }
 
 public class MainForm : Form
@@ -27,7 +27,9 @@ public class MainForm : Form
 
     readonly Label info = new();
     readonly ComboBox cmbRound = new();
-    readonly Button btnSave = new(), btnNext = new();
+    readonly Button btnSave = new(), btnNext = new(), btnBulk = new();
+    readonly Panel chartHost = new();
+    readonly PictureBox chartBox = new();
     readonly DataGridView grid = new(), gridTotal = new(), gridMeet = new(), gridRank = new();
     readonly TabControl tabs = new();
 
@@ -52,6 +54,8 @@ public class MainForm : Form
         f.DropDownItems.Add("新規大会", null, (s, e) => NewTournament());
         f.DropDownItems.Add("大会を開く", null, (s, e) => OpenTournament());
         f.DropDownItems.Add("Excel出力", null, (s, e) => ExportExcel());
+        f.DropDownItems.Add("卓組表を画像で保存（JPG）", null, (s, e) => SaveSeatingImage());
+        f.DropDownItems.Add("グラフを画像で保存（JPG）", null, (s, e) => SaveChartImage());
         f.DropDownItems.Add("終了", null, (s, e) => Close());
         ms.Items.Add(f);
         ms.Items.Add(new ToolStripMenuItem("設定", null, (s, e) => ShowSettings()));
@@ -62,6 +66,7 @@ public class MainForm : Form
         var tp1 = new TabPage("対局（表）");
         var tpD = new TabPage("対局（卓表示）");
         var tp2 = new TabPage("集計");
+        var tpG = new TabPage("グラフ");
         var tp3 = new TabPage("同卓回数");
         var tpK = new TabPage("着順集計");
 
@@ -70,9 +75,10 @@ public class MainForm : Form
         cmbRound.Width = 70;
         btnSave.Text = "スコア計算・保存"; btnSave.AutoSize = true;
         btnNext.AutoSize = true;
+        btnBulk.Text = "まとめて席決め"; btnBulk.AutoSize = true;
         info.AutoSize = true; info.Padding = new Padding(10, 6, 0, 0);
         bar.Controls.Add(new Label { Text = "ラウンド", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-        bar.Controls.AddRange(new Control[] { cmbRound, btnSave, btnNext, info });
+        bar.Controls.AddRange(new Control[] { cmbRound, btnSave, btnNext, btnBulk, info });
 
         SetupGrid(grid, false);
         grid.EditMode = DataGridViewEditMode.EditOnEnter;
@@ -92,13 +98,22 @@ public class MainForm : Form
 
         SetupGrid(gridTotal, true);
         tp2.Controls.Add(gridTotal);
+        chartHost.Dock = DockStyle.Fill;
+        chartHost.AutoScroll = true;
+        chartHost.BackColor = Color.White;
+        chartBox.SizeMode = PictureBoxSizeMode.Normal;
+        chartBox.Location = new Point(0, 0);
+        chartHost.Controls.Add(chartBox);
+        chartHost.Resize += (s, e) => RefreshChart();
+        tpG.Controls.Add(chartHost);
+
         SetupGrid(gridMeet, true);
         tp3.Controls.Add(gridMeet);
         SetupGrid(gridRank, true);
         tpK.Controls.Add(gridRank);
 
         tabs.Dock = DockStyle.Fill;
-        tabs.TabPages.AddRange(new[] { tp1, tpD, tp2, tpK, tp3 });
+        tabs.TabPages.AddRange(new[] { tp1, tpD, tp2, tpG, tpK, tp3 });
         tabs.SelectedIndex = 1;   // 起動時は「対局（卓表示）」
         tabs.Enabled = false;
         Controls.Add(tabs);
@@ -113,11 +128,12 @@ public class MainForm : Form
         };
 
         info.Text = "「ファイル」→「新規大会」または「大会を開く」から始めてください。";
-        btnSave.Enabled = btnNext.Enabled = false;
+        btnSave.Enabled = btnNext.Enabled = btnBulk.Enabled = false;
 
         cmbRound.SelectedIndexChanged += (s, e) => { if (!loading) RefreshGrid(); };
         btnSave.Click += (s, e) => SaveScores();
         btnNext.Click += (s, e) => NewRound();
+        btnBulk.Click += (s, e) => BulkSeating();
         FormClosed += (s, e) => db?.Dispose();
     }
 
@@ -282,8 +298,10 @@ public class MainForm : Form
         btnNext.Text = games.Count == 0 ? "席決め実行（第1ラウンド）" : $"次の席決め（第{MaxRound + 1}ラウンド）";
         btnNext.Enabled = LatestRoundComplete;
         btnSave.Enabled = games.Count > 0;
+        btnBulk.Enabled = games.All(g => g.Raw == null);   // 素点を入力する前だけ使える
         RefreshGrid();
         RefreshTotals();
+        RefreshChart();
         RefreshRanks();
         RefreshMeet();
     }
@@ -457,7 +475,7 @@ public class MainForm : Form
             var per = new int?[MaxRound];
             foreach (var g in games.Where(g => g.Player == p && g.Score != null))
                 per[g.Round - 1] = g.Score;
-            list.Add(new TotalRow { Name = names[p], Per = per, Total = per.Sum(v => v ?? 0) });
+            list.Add(new TotalRow { Name = names[p], Per = per, Total = per.Sum(v => v ?? 0), P = p });
         }
         foreach (var t in list) t.Rank = 1 + list.Count(o => o.Total > t.Total);
         return list.OrderBy(t => t.Rank).ToList();
@@ -564,6 +582,126 @@ public class MainForm : Form
         RefreshAll();
         cmbRound.SelectedItem = rd;
         tabs.SelectedIndex = 1;
+    }
+
+    // まとめて席決め：指定した戦数分を先に決める（同卓回数が偏らないよう1戦ずつ積み上げ）
+    void BulkSeating()
+    {
+        int n = names.Count;
+        if (n != tables * k)
+        {
+            MessageBox.Show("麻雀卓の数と参加者の数が合いません。", "警告", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (games.Any(g => g.Raw != null))
+        {
+            MessageBox.Show("素点の入力を始めた後は、まとめて席決めはできません。\n「次の席決め」で1戦ずつ追加してください。",
+                "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        int rounds = AskRounds(Math.Max(MaxRound, 4));
+        if (rounds <= 0) return;
+        if (games.Count > 0 &&
+            MessageBox.Show($"今の席決め（第1〜{MaxRound}戦）を消して、{rounds}戦分を決め直します。よろしいですか？",
+                "確認", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+        Cursor = Cursors.WaitCursor;
+        try
+        {
+            db.Exec("DELETE FROM games");
+            LoadGames();
+            for (int rd = 1; rd <= rounds; rd++)
+            {
+                var seating = Seating.Make(n, tables, k, Meet(), rnd);
+                for (int t = 0; t < tables; t++)
+                    for (int s = 0; s < k; s++)
+                        db.Exec("INSERT INTO games(rd,tbl,seat,player) VALUES(@p0,@p1,@p2,@p3)", rd, t, s, seating[t][s]);
+                LoadGames();
+            }
+        }
+        finally { Cursor = Cursors.Default; }
+        cmbRound.SelectedItem = null;
+        RefreshAll();
+        cmbRound.SelectedItem = 1;
+        tabs.SelectedIndex = 1;
+        if (MessageBox.Show($"{rounds}戦分の席を決めました。\n卓組表を画像（JPG）で保存しますか？", "完了",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            SaveSeatingImage();
+    }
+
+    int AskRounds(int initial)
+    {
+        using var f = new Form
+        {
+            Text = "まとめて席決め", FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false, MaximizeBox = false, ClientSize = new Size(300, 120), Font = Font
+        };
+        var num = new NumericUpDown { Minimum = 1, Maximum = 30, Value = Math.Min(30, initial), Bounds = new Rectangle(150, 20, 80, 28) };
+        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Bounds = new Rectangle(110, 70, 80, 32) };
+        var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, Bounds = new Rectangle(196, 70, 90, 32) };
+        f.Controls.AddRange(new Control[] { new Label { Text = "何戦分を決めますか", Bounds = new Rectangle(16, 22, 134, 28) }, num, ok, cancel });
+        f.AcceptButton = ok; f.CancelButton = cancel;
+        return f.ShowDialog(this) == DialogResult.OK ? (int)num.Value : 0;
+    }
+
+    // ---------- 画像出力（卓組表・グラフ） ----------
+
+    void RefreshChart()
+    {
+        if (db == null) return;
+        int w = Math.Max(360, chartHost.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 4);
+        var old = chartBox.Image;
+        chartBox.Image = ImageRender.Chart(tName, tDate, Totals(), w, 1f);
+        chartBox.Size = chartBox.Image.Size;
+        old?.Dispose();
+    }
+
+    string AskJpegPath(string fileName)
+    {
+        using var sfd = new SaveFileDialog { Filter = "JPEG画像 (*.jpg)|*.jpg", FileName = fileName };
+        return sfd.ShowDialog(this) == DialogResult.OK ? sfd.FileName : null;
+    }
+
+    void SaveSeatingImage()
+    {
+        if (db == null || games.Count == 0)
+        {
+            MessageBox.Show("席決めをしてから実行してください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        string path = AskJpegPath($"{tName}_{tDate}_卓組表.jpg");
+        if (path == null) return;
+        try
+        {
+            using var bmp = ImageRender.Seating(tName, tDate, games, names, tables, k);
+            ImageRender.SaveJpeg(bmp, path);
+            MessageBox.Show("卓組表を保存しました。", "完了", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("画像の保存に失敗しました。\n" + ex.Message, "エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    void SaveChartImage()
+    {
+        if (db == null)
+        {
+            MessageBox.Show("大会を開いてから実行してください。", "確認", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        string path = AskJpegPath($"{tName}_{tDate}_グラフ.jpg");
+        if (path == null) return;
+        try
+        {
+            using var bmp = ImageRender.Chart(tName, tDate, Totals(), 900, 2f);
+            ImageRender.SaveJpeg(bmp, path);
+            MessageBox.Show("グラフを保存しました。", "完了", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("画像の保存に失敗しました。\n" + ex.Message, "エラー", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     // ---------- スコア保存 ----------
